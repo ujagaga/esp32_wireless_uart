@@ -1,0 +1,39 @@
+# ESP32 Wireless UART
+
+Wireless link for a USB-RS485 adapter. An ESP32-S3 is the **USB host** for the adapter and sends its data over **ESP-NOW** to an ESP32-S2 dongle plugged into the computer. The dongle is an ordinary USB serial port (`/dev/ttyACM*`, COM port on Windows, no driver). Baud rate, parity and stop bits set on the computer are applied to the adapter. Meant for Modbus RTU and DLMS/HDLC (smart meters).
+
+## Hardware
+
+- **Host:** ESP32-S3 SuperMini. Its USB-C port connects through an OTG adapter to the USB-RS485 adapter (CH34x or CP210x). The board must supply 5 V on VBUS: power it on the 5V pin. On some SuperMini boards a diode between VBUS and 5V blocks this; bridge it if the adapter gets no power.
+- **Dongle:** nanoUART-W1 (ESP32-S2). Any ESP32-S2/S3 with native USB works (adjust `sdkconfig.defaults`); ESP32-C3/C6 cannot be used (no USB OTG).
+- Both boards use their USB port for the application, so logs go to UART0 (GPIO43 TX / GPIO44 RX). To flash: hold BOOT, press RST, connect USB.
+
+## Software
+
+ESP-IDF v5.5 (`esp_tinyusb`, `usb_host_ch34x_vcp`, `usb_host_cp210x_vcp` from the component registry). Install as in the [ESP-IDF get-started guide](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/get-started/), into `~/esp/esp-idf`.
+
+```sh
+tools/build_host.sh [upload]
+tools/build_dongle.sh [upload]
+PORT=/dev/ttyACM1 tools/build_host.sh upload   # other port (default /dev/ttyACM0)
+```
+
+`upload` does not reset the board: put it in download mode first (hold BOOT, press RST), and press RST after flashing.
+
+## How it works
+
+- The first build generates `firmware/common/wu_link/wu_key.h`, a random 16-byte key (git-ignored). Build both devices from the same checkout so they share it. Beacons (1 s) carry an HMAC of the key, so only devices with the key pair. Data is ESP-NOW-encrypted unicast (ESP-NOW v2, up to 1 KB per packet). Wi-Fi channel 1 fixed.
+- **Frames:** each side collects bytes until the line is silent for 3.5 characters (1.75 ms above 19200 baud, as in Modbus RTU), then sends the frame in one packet. The other side writes it in one piece, so a frame never gets gaps on RS485. Frames longer than 1 KB are forwarded in 1 KB pieces.
+- **Line coding:** the computer's baud/parity/stop bits go to the host after the data written before them, and are applied to the adapter. Default until the computer sets one: 9600 8N1. A rebooted host gets the current setting from the dongle's beacon.
+- **Latency:** frame-end detection plus radio add about 10–40 ms per direction. Master response timeouts below ~100 ms may need raising.
+- **Received gaps are approximate:** CH34x/CP210x pass bytes to USB in batches, so a frame from RS485 may arrive at the computer in two parts, or two quick frames as one. Fine for master/slave polling (one frame in flight).
+- If no adapter is connected, or no dongle is around, data is dropped (logged on UART0).
+
+## Layout
+
+```
+firmware/host            host: USB host for the RS485 adapter (ESP32-S3 SuperMini)
+firmware/dongle          dongle: USB serial port on the computer (ESP32-S2 nanoUART-W1)
+firmware/common/wu_link  ESP-NOW link shared by both
+tools/build_*.sh         build / flash each firmware (via tools/fw_build.sh)
+```

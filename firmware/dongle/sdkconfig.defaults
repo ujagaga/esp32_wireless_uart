@@ -1,0 +1,11 @@
+# nanoUART-W1 (ESP32-S2, 4 MB flash)
+CONFIG_IDF_TARGET="esp32s2"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+# TinyUSB takes the USB PHY: logs go to UART0 (GPIO43 TX)
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_TINYUSB_CDC_ENABLED=y
+CONFIG_TINYUSB_CDC_COUNT=1
+# A whole frame (WU_MAX_DATA) fits, so it goes to the computer in one piece
+CONFIG_TINYUSB_CDC_TX_BUFSIZE=1024
+# 1 ms ticks for frame gap timing
+CONFIG_FREERTOS_HZ=1000

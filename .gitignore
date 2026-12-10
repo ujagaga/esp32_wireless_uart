@@ -1,0 +1,5 @@
+build/
+sdkconfig
+sdkconfig.old
+managed_components/
+firmware/common/wu_link/wu_key.h
