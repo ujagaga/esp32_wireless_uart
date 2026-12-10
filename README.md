@@ -4,8 +4,8 @@ Wireless link for a USB-RS485 adapter. An ESP32-S3 is the **USB host** for the a
 
 ## Hardware
 
-- **Host:** ESP32-S3 SuperMini. Its USB-C port connects through an OTG adapter to the USB-RS485 adapter (CH34x or CP210x). The board must supply 5 V on VBUS: power it on the 5V pin. On some SuperMini boards a diode between VBUS and 5V blocks this; bridge it if the adapter gets no power.
-- **Dongle:** nanoUART-W1 (ESP32-S2). Any ESP32-S2/S3 with native USB works (adjust `sdkconfig.defaults`); ESP32-C3/C6 cannot be used (no USB OTG).
+- **Host:** ESP32-S3 SuperMini. Its USB-C port connects through an OTG adapter to the USB-RS485 adapter (CH34x, CP210x, FTDI FT232/FT231, PL2303 HX/HXD/TA/TB, or a standard CDC-ACM chip such as CH343/CH9102). Tested: CP2102. FTDI holds received data up to 16 ms before passing it to USB, so frames from RS485 split more often. The board must supply 5 V on VBUS: power it on the 5V pin. On some SuperMini boards a diode between VBUS and 5V blocks this; bridge it if the adapter gets no power.
+- **Dongle:** nanoUART-W1 (ESP32-S2). Any ESP32-S2/S3 with native USB works (adjust `sdkconfig.defaults`); ESP32-C3/C6 cannot be used (no USB OTG). LED (GPIO17): off with no host, short flash every 2 s when connected, fast blink during a transfer.
 - Both boards use their USB port for the application, so logs go to UART0 (GPIO43 TX / GPIO44 RX). To flash: hold BOOT, press RST, connect USB.
 
 ## Software

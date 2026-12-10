@@ -1,2 +1,2 @@
 idf_component_register(SRCS "main.c"
-                       PRIV_REQUIRES wu_link)
+                       PRIV_REQUIRES wu_link esp_driver_gpio)

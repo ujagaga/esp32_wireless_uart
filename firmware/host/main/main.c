@@ -1,6 +1,6 @@
-// Host: USB host for one USB-RS485 adapter (CH34x or CP210x). Frames received from RS485 go to the
-// dongle over ESP-NOW; frames from the dongle are written to RS485 in one piece. Line coding set on
-// the dongle's computer is applied to the adapter.
+// Host: USB host for one USB-RS485 adapter (CH34x, CP210x, FTDI, PL2303 or standard CDC-ACM). Frames
+// received from RS485 go to the dongle over ESP-NOW; frames from the dongle are written to RS485 in one
+// piece. Line coding set on the dongle's computer is applied to the adapter.
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -12,11 +12,15 @@
 #include "usb/cdc_acm_host.h"
 #include "usb/vcp_ch34x.h"
 #include "usb/vcp_cp210x.h"
+#include "usb/vcp_ftdi.h"
 #include "wu_link.h"
 
 // Work for the main task besides WU_MSG_DATA and WU_MSG_CODING. Data: VID, PID.
 #define WORK_ADAPTER_NEW  0x80
 #define WORK_ADAPTER_GONE 0x81
+
+#define PL2303_VID 0x067B
+#define PL2303_PID 0x2303
 
 typedef struct {
     uint8_t type;
@@ -31,6 +35,7 @@ static uint8_t dongle_mac[6];
 static volatile bool dongle_known;
 static volatile bool have_coding;       // false until the dongle sends its line coding
 static volatile uint32_t gap_ticks;     // frame end silence for the current line coding
+static bool adapter_pl2303;             // the driver has no line coding for it: apply_coding() sends it
 
 static void post_work(work_t *w, uint8_t type, const void *data, size_t len, TickType_t wait)
 {
@@ -134,9 +139,36 @@ static void apply_coding(cdc_acm_dev_hdl_t adapter, const wu_coding_t *c)
     cdc_acm_line_coding_t lc = {
         .dwDTERate = c->baud, .bCharFormat = c->stop_bits, .bParityType = c->parity, .bDataBits = c->data_bits,
     };
-    if (adapter && cdc_acm_host_line_coding_set(adapter, &lc) != ESP_OK) {
+    if (!adapter) {
+        return;
+    }
+    // PL2303: CDC SET_LINE_CODING request to interface 0.
+    esp_err_t err = adapter_pl2303 ? cdc_acm_host_send_custom_request(adapter, 0x21, 0x20, 0, 0, sizeof(lc), (uint8_t *)&lc)
+                                   : cdc_acm_host_line_coding_set(adapter, &lc);
+    if (err != ESP_OK) {
         ESP_LOGW(TAG, "adapter rejected line coding");
     }
+}
+
+// Prolific PL2303 (HX, HXD, TA, TB; not the older H or the newer HXN): vendor start-up sequence of the
+// Linux pl2303 driver, then reset of the data pipes.
+static esp_err_t pl2303_init(cdc_acm_dev_hdl_t adapter)
+{
+    static const struct { bool read; uint16_t value, index; } seq[] = {
+        { true, 0x8484, 0 }, { false, 0x0404, 0 }, { true, 0x8484, 0 }, { true, 0x8383, 0 },
+        { true, 0x8484, 0 }, { false, 0x0404, 1 }, { true, 0x8484, 0 }, { true, 0x8383, 0 },
+        { false, 0, 1 }, { false, 1, 0 }, { false, 2, 0x44 }, { false, 8, 0 }, { false, 9, 0 },
+    };
+    uint8_t buf;
+
+    for (size_t i = 0; i < sizeof(seq) / sizeof(seq[0]); i++) {
+        esp_err_t err = cdc_acm_host_send_custom_request(adapter, seq[i].read ? 0xC0 : 0x40, 0x01,
+                                                         seq[i].value, seq[i].index, seq[i].read, &buf);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+    return ESP_OK;
 }
 
 static cdc_acm_dev_hdl_t open_adapter(uint16_t vid, uint16_t pid)
@@ -150,13 +182,19 @@ static cdc_acm_dev_hdl_t open_adapter(uint16_t vid, uint16_t pid)
     cdc_acm_dev_hdl_t adapter = NULL;
     esp_err_t err;
 
-    if (vid == NANJING_QINHENG_MICROE_VID) {
+    adapter_pl2303 = vid == PL2303_VID && pid == PL2303_PID;
+    if (vid == NANJING_QINHENG_MICROE_VID && (pid == CH340_PID || pid == CH340_PID_1 || pid == CH341_PID)) {
         err = ch34x_vcp_open(pid, 0, &cfg, &adapter);
     } else if (vid == SILICON_LABS_VID) {
         err = cp210x_vcp_open(pid, 0, &cfg, &adapter);
+    } else if (vid == FTDI_VID) {
+        err = ftdi_vcp_open(pid, 0, &cfg, &adapter);
     } else {
-        ESP_LOGW(TAG, "USB device %04x:%04x is not a CH34x or CP210x adapter", vid, pid);
-        return NULL;
+        // PL2303, and standard CDC-ACM adapters (CH343, CH9102, ...)
+        err = cdc_acm_host_open(vid, pid, 0, &cfg, &adapter);
+        if (err == ESP_OK && adapter_pl2303 && (err = pl2303_init(adapter)) != ESP_OK) {
+            cdc_acm_host_close(adapter);
+        }
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "opening adapter %04x:%04x failed: %s", vid, pid, esp_err_to_name(err));

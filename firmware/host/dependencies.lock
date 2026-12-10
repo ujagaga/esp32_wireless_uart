@@ -48,6 +48,17 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 2.2.0
+  espressif/usb_host_ftdi_vcp:
+    component_hash: efa8896db30feeb44aa71b13ef4488bf85af650589c66f79c35aaee75b105ae1
+    dependencies:
+    - name: espressif/usb_host_cdc_acm
+      registry_url: https://components.espressif.com
+      require: public
+      version: ^2.3.0
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 2.1.1
   idf:
     source:
       type: idf
@@ -55,7 +66,8 @@ dependencies:
 direct_dependencies:
 - espressif/usb_host_ch34x_vcp
 - espressif/usb_host_cp210x_vcp
+- espressif/usb_host_ftdi_vcp
 - idf
-manifest_hash: f9778c47b0f1f4329143e243187117f3c590430da84b3b03fbf930e651ff6860
+manifest_hash: 106dceb1571f82656556c2882eeacf9238fd0abd15b6c877f8d7a4d9640e2299
 target: esp32s3
 version: 2.0.0

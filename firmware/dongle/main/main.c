@@ -8,11 +8,13 @@
 #include "freertos/stream_buffer.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "driver/gpio.h"
 #include "tinyusb.h"
 #include "tusb_cdc_acm.h"
 #include "wu_link.h"
 
 #define CDC_PORT TINYUSB_CDC_ACM_0
+#define PIN_LED  17     // nanoUART-W1 board, active high
 
 typedef struct {
     uint16_t len;
@@ -25,6 +27,8 @@ static QueueHandle_t pc_coding;         // latest line coding set by the compute
 static QueueHandle_t to_pc;             // frames from the host
 static uint8_t host_mac[6];
 static volatile bool host_known;
+static volatile TickType_t last_beacon; // last beacon from the host
+static volatile TickType_t last_data;   // last frame to or from the host
 
 static void cdc_rx_cb(int itf, cdcacm_event_t *event)
 {
@@ -50,16 +54,21 @@ static void rx_cb(const uint8_t mac[6], uint8_t type, const uint8_t *data, size_
     static frame_t f;   // only the Wi-Fi task calls this
 
     if (type == WU_MSG_BEACON) {
-        if (data[0] == WU_ROLE_HOST && (!host_known || memcmp(mac, host_mac, 6) != 0)) {
+        if (data[0] != WU_ROLE_HOST) {
+            return;
+        }
+        if (!host_known || memcmp(mac, host_mac, 6) != 0) {
             ESP_LOGI(TAG, "host " MACSTR, MAC2STR(mac));
             memcpy(host_mac, mac, 6);
             host_known = true;
         }
+        last_beacon = xTaskGetTickCount();
         return;
     }
     if (type != WU_MSG_DATA || !host_known || memcmp(mac, host_mac, 6) != 0) {
         return;
     }
+    last_data = xTaskGetTickCount();
     f.len = len;
     memcpy(f.data, data, len);
     if (!xQueueSend(to_pc, &f, 0)) {
@@ -109,6 +118,7 @@ static void from_pc_task(void *arg)
         len += n;
         bool change = xQueuePeek(pc_coding, &now, 0) && memcmp(&now, &sent, sizeof(now)) != 0;
         if (len == sizeof(frame) || (len > 0 && (n == 0 || change))) {
+            last_data = xTaskGetTickCount();
             send_to_host(WU_MSG_DATA, frame, len);
             len = 0;
         }
@@ -120,6 +130,23 @@ static void from_pc_task(void *arg)
             send_to_host(WU_MSG_CODING, &sent, sizeof(sent));
             wu_link_set_coding(&sent);
         }
+    }
+}
+
+// Off: no host. Connected: short flash every 2 s. Transfer: fast blink.
+static void led_task(void *arg)
+{
+    const gpio_config_t led = { .pin_bit_mask = 1ULL << PIN_LED, .mode = GPIO_MODE_OUTPUT };
+    ESP_ERROR_CHECK(gpio_config(&led));
+
+    for (uint32_t t = 0;; t++) {   // 50 ms steps
+        TickType_t now = xTaskGetTickCount();
+        bool on = false;
+        if (host_known && now - last_beacon < pdMS_TO_TICKS(3000)) {
+            on = now - last_data < pdMS_TO_TICKS(200) ? t % 2 == 0 : t % 40 == 0;
+        }
+        gpio_set_level(PIN_LED, on);
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
 }
 
@@ -142,4 +169,5 @@ void app_main(void)
     wu_link_init(WU_ROLE_DONGLE, rx_cb);
     xTaskCreate(to_pc_task, "to_pc", 3072, NULL, 5, NULL);
     xTaskCreate(from_pc_task, "from_pc", 3072, NULL, 5, NULL);
+    xTaskCreate(led_task, "led", 2048, NULL, 2, NULL);
 }
