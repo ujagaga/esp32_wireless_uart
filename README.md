@@ -1,16 +1,16 @@
 # ESP32 Wireless UART
 
-Wireless link for a USB-RS485 adapter. An ESP32-S3 is the **USB host** for the adapter and sends its data over **ESP-NOW** to an ESP32-S2 dongle plugged into the computer. The dongle is an ordinary USB serial port (`/dev/ttyACM*`, COM port on Windows, no driver). Baud rate, parity and stop bits set on the computer are applied to the adapter. Meant for Modbus RTU and DLMS/HDLC (smart meters).
+Wireless link for a USB-RS485 adapter. An ESP32-S2 is the **USB host** for the adapter and sends its data over **ESP-NOW** to an ESP32-S2 dongle plugged into the computer. The dongle is an ordinary USB serial port (`/dev/ttyACM*`, COM port on Windows, no driver). Baud rate, parity and stop bits set on the computer are applied to the adapter. Meant for Modbus RTU and DLMS/HDLC (smart meters).
 
 ## Hardware
 
-- **Host:** ESP32-S3 SuperMini. Its USB-C port connects through an OTG adapter to the USB-RS485 adapter (CH34x, CP210x, FTDI FT232/FT231, PL2303 HX/HXD/TA/TB, or a standard CDC-ACM chip such as CH343/CH9102). Tested: CP2102. FTDI holds received data up to 16 ms before passing it to USB, so frames from RS485 split more often. The board must supply 5 V on VBUS: power it on the 5V pin. On some SuperMini boards a diode between VBUS and 5V blocks this; bridge it if the adapter gets no power.
+- **Host:** nanoUART-W1 (ESP32-S2). Any ESP32-S2/S3 with native USB OTG works (adjust `sdkconfig.defaults`). Its USB port connects through an OTG adapter to the USB-RS485 adapter (CH34x, CP210x, FTDI FT232/FT231, PL2303 HX/HXD/TA/TB, or a standard CDC-ACM chip such as CH343/CH9102). Tested: CP2102 (on an earlier ESP32-S3 host; not yet on the S2). FTDI holds received data up to 16 ms before passing it to USB, so frames from RS485 split more often. The board must supply 5 V on VBUS: power it on the 5V pin; if the adapter gets no power, check for a diode between 5V and VBUS.
 - **Dongle:** nanoUART-W1 (ESP32-S2). Any ESP32-S2/S3 with native USB works (adjust `sdkconfig.defaults`); ESP32-C3/C6 cannot be used (no USB OTG). LED (GPIO17): off with no host, short flash every 2 s when connected, fast blink during a transfer.
 - Both boards use their USB port for the application, so logs go to UART0 (GPIO43 TX / GPIO44 RX). To flash: hold BOOT, press RST, connect USB.
 
 ## Software
 
-ESP-IDF v5.5 (`esp_tinyusb`, `usb_host_ch34x_vcp`, `usb_host_cp210x_vcp` from the component registry). Install as in the [ESP-IDF get-started guide](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/get-started/), into `~/esp/esp-idf`.
+ESP-IDF v5.5 (`esp_tinyusb`, `usb_host_ch34x_vcp`, `usb_host_cp210x_vcp` from the component registry). Install as in the [ESP-IDF get-started guide](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s2/get-started/), into `~/esp/esp-idf`.
 
 ```sh
 tools/build_host.sh [upload]
@@ -32,7 +32,7 @@ PORT=/dev/ttyACM1 tools/build_host.sh upload   # other port (default /dev/ttyACM
 ## Layout
 
 ```
-firmware/host            host: USB host for the RS485 adapter (ESP32-S3 SuperMini)
+firmware/host            host: USB host for the RS485 adapter (ESP32-S2 nanoUART-W1)
 firmware/dongle          dongle: USB serial port on the computer (ESP32-S2 nanoUART-W1)
 firmware/common/wu_link  ESP-NOW link shared by both
 tools/build_*.sh         build / flash each firmware (via tools/fw_build.sh)

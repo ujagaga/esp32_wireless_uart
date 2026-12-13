@@ -31,7 +31,7 @@ fi
 if ! command -v idf.py >/dev/null 2>&1; then
   IDF_PATH="${IDF_PATH:-$HOME/esp/esp-idf}"
   [ -f "$IDF_PATH/export.sh" ] || {
-    echo "ESP-IDF not found at $IDF_PATH. Install: https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/get-started/" >&2
+    echo "ESP-IDF not found at $IDF_PATH. Install: https://docs.espressif.com/projects/esp-idf/en/stable/esp32s2/get-started/" >&2
     exit 1
   }
   . "$IDF_PATH/export.sh" >/dev/null

@@ -69,5 +69,5 @@ direct_dependencies:
 - espressif/usb_host_ftdi_vcp
 - idf
 manifest_hash: 106dceb1571f82656556c2882eeacf9238fd0abd15b6c877f8d7a4d9640e2299
-target: esp32s3
+target: esp32s2
 version: 2.0.0
