@@ -38,6 +38,13 @@ if ! command -v idf.py >/dev/null 2>&1; then
 fi
 
 cd "$REPO_DIR/firmware/$PROJECT"
+# sdkconfig.defaults is only read when sdkconfig is created, so a changed target there is ignored.
+want="$(sed -n 's/^CONFIG_IDF_TARGET="\(.*\)"/\1/p' sdkconfig.defaults)"
+have="$(sed -n 's/^CONFIG_IDF_TARGET="\(.*\)"/\1/p' sdkconfig 2>/dev/null || true)"
+if [ -n "$have" ] && [ "$have" != "$want" ]; then
+  echo "sdkconfig targets $have, sdkconfig.defaults targets $want. Run: (cd firmware/$PROJECT && idf.py set-target $want)" >&2
+  exit 1
+fi
 idf.py build
 
 if [ "$ACTION" = "upload" ]; then

@@ -20,6 +20,8 @@ PORT=/dev/ttyACM1 tools/build_host.sh upload   # other port (default /dev/ttyACM
 
 `upload` does not reset the board: put it in download mode first (hold BOOT, press RST), and press RST after flashing.
 
+After changing the chip (`CONFIG_IDF_TARGET`) in a firmware's `sdkconfig.defaults`, run `idf.py set-target <chip>` in that firmware folder (or delete its `sdkconfig`): an existing `sdkconfig` keeps the old target. The build scripts stop if the two differ.
+
 ## How it works
 
 - The first build generates `firmware/common/wu_link/wu_key.h`, a random 16-byte key (git-ignored). Build both devices from the same checkout so they share it. Beacons (1 s) carry an HMAC of the key, so only devices with the key pair. Data is ESP-NOW-encrypted unicast (ESP-NOW v2, up to 1 KB per packet). Wi-Fi channel 1 fixed.
