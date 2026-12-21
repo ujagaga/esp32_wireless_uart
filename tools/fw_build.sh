@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 #
-# Shared by tools/build_host.sh and tools/build_dongle.sh.
+# Shared by tools/build_host.sh and tools/build_client.sh.
 #
 #   tools/fw_build.sh <firmware dir> [upload]
 #
 # On first run it generates firmware/common/wu_link/wu_key.h, the shared ESP-NOW key.
-# Host and dongle must be built with the same key, so build them all from this checkout.
+# Host and clients must be built with the same key, so build them all from this checkout.
 #
 # Overrides via env:
 #   IDF_PATH=~/esp/esp-idf    ESP-IDF checkout (export.sh is sourced if idf.py is not on PATH)
-#   PORT=/dev/ttyACM0         serial port for upload (board in download mode: hold BOOT, press RST)
+#   PORT=/dev/ttyACM0         serial port for upload (host: board in download mode, hold BOOT, press RST)
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -48,8 +48,13 @@ fi
 idf.py build
 
 if [ "$ACTION" = "upload" ]; then
-  # The firmware takes the USB port, so the board must be put in download mode by hand
-  # (hold BOOT, press RST). An auto-reset would kick the ESP32-S2 ROM out of it.
-  (cd build && python -m esptool -p "$PORT" -b 460800 --before no_reset --after no_reset write_flash @flash_args)
-  echo "Flashed. Press RST to start the firmware."
+  if [ "$PROJECT" = host ]; then
+    # The firmware takes the USB port, so the board must be put in download mode by hand
+    # (hold BOOT, press RST). An auto-reset would kick the ROM out of it.
+    (cd build && python -m esptool -p "$PORT" -b 460800 --before no_reset --after no_reset write_flash @flash_args)
+    echo "Flashed. Press RST to start the firmware."
+  else
+    # The client's USB Serial/JTAG port resets the chip itself.
+    (cd build && python -m esptool -p "$PORT" -b 460800 write_flash @flash_args)
+  fi
 fi

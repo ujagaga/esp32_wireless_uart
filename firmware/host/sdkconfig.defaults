@@ -1,7 +1,11 @@
-# nanoUART-W1 (ESP32-S2, 4 MB flash)
-CONFIG_IDF_TARGET="esp32s2"
+# ESP32-S3-DevKitC-1
+CONFIG_IDF_TARGET="esp32s3"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
-# USB host for the RS485 adapter; logs on UART0 (GPIO43 TX / GPIO44 RX)
+# TinyUSB takes the native USB port: logs go to UART0 (GPIO43 TX, the board's UART port)
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
-# 1 ms ticks for frame gap timing
-CONFIG_FREERTOS_HZ=1000
+CONFIG_TINYUSB_CDC_ENABLED=y
+CONFIG_TINYUSB_CDC_COUNT=1
+# A whole frame (WU_MAX_PAYLOAD) fits, so it goes to the computer in one piece
+CONFIG_TINYUSB_CDC_TX_BUFSIZE=1024
+# One encrypted ESP-NOW peer per client (MAX_CLIENTS)
+CONFIG_ESP_WIFI_ESPNOW_MAX_ENCRYPT_NUM=17

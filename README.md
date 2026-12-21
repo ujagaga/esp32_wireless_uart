@@ -1,41 +1,52 @@
 # ESP32 Wireless UART
 
-Wireless link for a USB-RS485 adapter. An ESP32-S2 is the **USB host** for the adapter and sends its data over **ESP-NOW** to an ESP32-S2 dongle plugged into the computer. The dongle is an ordinary USB serial port (`/dev/ttyACM*`, COM port on Windows, no driver). Baud rate, parity and stop bits set on the computer are applied to the adapter. Meant for Modbus RTU and DLMS/HDLC (smart meters).
+Wireless RS-232 ports for old CNC machines. An ESP32-S3 **host** plugged into the computer is an ordinary USB serial port (`/dev/ttyACM*`, COM port on Windows, no driver). Each machine gets an ESP32-C3 **client** with an RS-232 level shifter on its 25-pin port. Host and clients talk over **ESP-NOW**. The host works with one client at a time: its OLED shows the selected client number, and the BOOT button selects the next one. Made for the Philips CNC 432 (Maho), 2400 baud 7E2 with hardware handshake.
 
 ## Hardware
 
-- **Host:** nanoUART-W1 (ESP32-S2). Any ESP32-S2/S3 with native USB OTG works (adjust `sdkconfig.defaults`). Its USB port connects through an OTG adapter to the USB-RS485 adapter (CH34x, CP210x, FTDI FT232/FT231, PL2303 HX/HXD/TA/TB, or a standard CDC-ACM chip such as CH343/CH9102). Tested: CP2102 (on an earlier ESP32-S3 host; not yet on the S2). FTDI holds received data up to 16 ms before passing it to USB, so frames from RS485 split more often. The board must supply 5 V on VBUS: power it on the 5V pin; if the adapter gets no power, check for a diode between 5V and VBUS.
-- **Dongle:** nanoUART-W1 (ESP32-S2). Any ESP32-S2/S3 with native USB works (adjust `sdkconfig.defaults`); ESP32-C3/C6 cannot be used (no USB OTG). LED (GPIO17): off with no host, short flash every 2 s when connected, fast blink during a transfer.
-- Both boards use their USB port for the application, so logs go to UART0 (GPIO43 TX / GPIO44 RX). To flash: hold BOOT, press RST, connect USB.
+- **Host:** ESP32-S3-DevKitC-1. Its native USB port (marked USB) goes to the computer; logs come out of the other port (UART0, GPIO43 TX). SSD1306 128x64 I2C OLED (address 0x3C): SDA GPIO8, SCL GPIO9. BOOT button (GPIO0): next client.
+- **Client:** ESP32-C3 SuperMini + MAX3232 (or similar: 2 drivers, 2 receivers). UART1: TX GPIO4, RX GPIO5, RTS GPIO6 (out), CTS GPIO7 (in). Not GPIO20/21: the ROM prints boot messages on GPIO21. Logs on its USB port.
+- **Cable** (client as the "PC" side of the CNC 432 full-handshake cable): DTR/DSR/DCD are not driven, so loop them at the machine end as the CNC 432 sheet shows.
+
+  | MAX3232 (client)   | CNC 25-pin       |
+  |--------------------|------------------|
+  | TXD (from GPIO4)   | 3 (RxD)          |
+  | RXD (to GPIO5)     | 2 (TxD)          |
+  | RTS (from GPIO6)   | 5 (CTS)          |
+  | CTS (to GPIO7)     | 4 (RTS)          |
+  | GND                | 7                |
+  |                    | 6 – 8 – 20 looped |
+
+  Check it against your machine's wiring before connecting.
 
 ## Software
 
-ESP-IDF v5.5 (`esp_tinyusb`, `usb_host_ch34x_vcp`, `usb_host_cp210x_vcp` from the component registry). Install as in the [ESP-IDF get-started guide](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s2/get-started/), into `~/esp/esp-idf`.
+ESP-IDF v5.5 (`esp_tinyusb` from the component registry). Install as in the [ESP-IDF get-started guide](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/get-started/), into `~/esp/esp-idf`.
 
 ```sh
 tools/build_host.sh [upload]
-tools/build_dongle.sh [upload]
-PORT=/dev/ttyACM1 tools/build_host.sh upload   # other port (default /dev/ttyACM0)
+tools/build_client.sh [upload]
+PORT=/dev/ttyACM1 tools/build_client.sh upload   # other port (default /dev/ttyACM0)
 ```
 
-`upload` does not reset the board: put it in download mode first (hold BOOT, press RST), and press RST after flashing.
+Host `upload` does not reset the board: put it in download mode first (hold BOOT, press RST), and press RST after flashing. Clients reset themselves.
 
 After changing the chip (`CONFIG_IDF_TARGET`) in a firmware's `sdkconfig.defaults`, run `idf.py set-target <chip>` in that firmware folder (or delete its `sdkconfig`): an existing `sdkconfig` keeps the old target. The build scripts stop if the two differ.
 
 ## How it works
 
-- The first build generates `firmware/common/wu_link/wu_key.h`, a random 16-byte key (git-ignored). Build both devices from the same checkout so they share it. Beacons (1 s) carry an HMAC of the key, so only devices with the key pair. Data is ESP-NOW-encrypted unicast (ESP-NOW v2, up to 1 KB per packet). Wi-Fi channel 1 fixed.
-- **Frames:** each side collects bytes until the line is silent for 3.5 characters (1.75 ms above 19200 baud, as in Modbus RTU), then sends the frame in one packet. The other side writes it in one piece, so a frame never gets gaps on RS485. Frames longer than 1 KB are forwarded in 1 KB pieces.
-- **Line coding:** the computer's baud/parity/stop bits go to the host after the data written before them, and are applied to the adapter. Default until the computer sets one: 9600 8N1. A rebooted host gets the current setting from the dongle's beacon.
-- **Latency:** frame-end detection plus radio add about 10–40 ms per direction. Master response timeouts below ~100 ms may need raising.
-- **Received gaps are approximate:** CH34x/CP210x pass bytes to USB in batches, so a frame from RS485 may arrive at the computer in two parts, or two quick frames as one. Fine for master/slave polling (one frame in flight).
-- If no adapter is connected, or no dongle is around, data is dropped (logged on UART0).
+- The first build generates `firmware/common/wu_link/wu_key.h`, a random 16-byte key (git-ignored). Build all devices from the same checkout so they share it. Beacons (1 s) carry an HMAC of the key, so only devices with the key pair. Everything else is ESP-NOW-encrypted unicast (ESP-NOW v2, up to 1 KB per packet). Wi-Fi channel 1 fixed.
+- **Client numbers:** the host numbers clients 1, 2, … in the order it first hears them and keeps the list in NVS (up to 16). To renumber, erase the host's flash (`idf.py erase-flash`) and power the clients on in the wanted order. A client is shown OFFLINE 3 s after its last beacon.
+- **To the machine:** the host reads from USB only as much as the selected client has room for (32 KB buffer, reported back as the client writes it out). While the machine holds CTS off, the client's buffer fills and then the computer's writes stall: nothing is dropped, however slowly the machine takes it. With no client online, the computer's writes stall too, and that data goes to the next client that is selected.
+- **From the machine:** the client sends what arrives within 50 ms as one packet. Only the selected client's data goes to the computer; the others' is dropped. The client holds the machine off with RTS while its 2 KB receive buffer is full.
+- Frames lost on air are retried (20 times); retried copies the receiver already has are dropped.
+- **Line coding:** baud, data bits, parity and stop bits set on the computer go to the selected client, which applies them after the data sent before them and keeps them in NVS. Default: 2400 7E2. The OLED shows the selected client's setting. Mark/space parity is not supported.
 
 ## Layout
 
 ```
-firmware/host            host: USB host for the RS485 adapter (ESP32-S2 nanoUART-W1)
-firmware/dongle          dongle: USB serial port on the computer (ESP32-S2 nanoUART-W1)
+firmware/host            host: USB serial port on the computer, OLED, client selection (ESP32-S3)
+firmware/client          client: RS-232 port on the CNC machine (ESP32-C3)
 firmware/common/wu_link  ESP-NOW link shared by both
 tools/build_*.sh         build / flash each firmware (via tools/fw_build.sh)
 ```

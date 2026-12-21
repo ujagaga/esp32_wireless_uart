@@ -44,8 +44,8 @@ static const uint8_t key[16] = WU_KEY;
 static const uint8_t broadcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 static uint8_t my_role;
 static wu_link_rx_cb_t rx_cb;
-static wu_coding_t my_coding = WU_CODING_DEFAULT;
-static portMUX_TYPE coding_lock = portMUX_INITIALIZER_UNLOCKED;
+static wu_status_t my_status;
+static portMUX_TYPE status_lock = portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t send_lock;     // one frame in flight at a time
 static SemaphoreHandle_t send_done;
 static volatile bool send_ok;
@@ -124,9 +124,9 @@ static void beacon_task(void *arg)
     ESP_LOGI(TAG, "my MAC " MACSTR, MAC2STR(mac));
 
     while (true) {
-        taskENTER_CRITICAL(&coding_lock);
-        b.data.coding = my_coding;
-        taskEXIT_CRITICAL(&coding_lock);
+        taskENTER_CRITICAL(&status_lock);
+        b.data.status = my_status;
+        taskEXIT_CRITICAL(&status_lock);
         beacon_hmac(mac, &b, b.hmac);
         xSemaphoreTake(send_lock, portMAX_DELAY);
         send_wait(broadcast, &b, sizeof(b));
@@ -168,37 +168,36 @@ void wu_link_init(uint8_t role, wu_link_rx_cb_t cb)
     xTaskCreate(beacon_task, "wu_beacon", 3072, NULL, 3, NULL);
 }
 
-void wu_link_set_coding(const wu_coding_t *coding)
+void wu_link_set_status(const wu_status_t *status)
 {
-    taskENTER_CRITICAL(&coding_lock);
-    my_coding = *coding;
-    taskEXIT_CRITICAL(&coding_lock);
+    taskENTER_CRITICAL(&status_lock);
+    my_status = *status;
+    taskEXIT_CRITICAL(&status_lock);
 }
 
-void wu_link_send(const uint8_t mac[6], uint8_t type, const void *data, size_t len)
+static bool send_msg(const uint8_t mac[6], uint8_t type, const void *hdr, size_t hdr_len, const void *data, size_t len)
 {
     static wu_msg_t msg;    // guarded by send_lock
 
     xSemaphoreTake(send_lock, portMAX_DELAY);
     msg.magic = MAGIC;
     msg.type = type;
-    msg.len = len;
-    memcpy(msg.data, data, len);
-    if (!send_wait(mac, &msg, HDR_LEN + len)) {
-        ESP_LOGW(TAG, "message type %u (%u bytes) to " MACSTR " lost", type, (unsigned)len, MAC2STR(mac));
+    msg.len = hdr_len + len;
+    if (hdr_len) {
+        memcpy(msg.data, hdr, hdr_len);
     }
+    memcpy(msg.data + hdr_len, data, len);
+    bool ok = send_wait(mac, &msg, HDR_LEN + msg.len);
     xSemaphoreGive(send_lock);
+    return ok;
 }
 
-uint32_t wu_char_us(const wu_coding_t *coding)
+bool wu_link_send(const uint8_t mac[6], uint8_t type, const void *data, size_t len)
 {
-    uint32_t bits = 1 + coding->data_bits + (coding->parity ? 1 : 0) + (coding->stop_bits ? 2 : 1);
-    return bits * 1000000u / coding->baud;
+    return send_msg(mac, type, NULL, 0, data, len);
 }
 
-uint32_t wu_gap_ticks(const wu_coding_t *coding)
+bool wu_link_send_data(const uint8_t mac[6], const wu_data_hdr_t *hdr, const void *data, size_t len)
 {
-    uint32_t us = coding->baud > 19200 ? 1750 : wu_char_us(coding) * 7 / 2;
-    // +1: a timeout of n ticks may end up to one tick early.
-    return (us + portTICK_PERIOD_MS * 1000 - 1) / (portTICK_PERIOD_MS * 1000) + 1;
+    return send_msg(mac, WU_MSG_DATA, hdr, sizeof(*hdr), data, len);
 }
