@@ -1,5 +1,5 @@
 // Host: USB serial port (CDC-ACM) on the computer for the CNC machine clients. The OLED shows the
-// selected client; the BOOT button selects the next one. Bytes the computer writes go to the selected
+// selected client; the button selects the next one. Bytes the computer writes go to the selected
 // client, no faster than its machine takes them (the computer is held off over USB). Bytes from the
 // selected client go to the computer; from the others they are dropped. Line coding set by the
 // computer is sent to the selected client, which keeps it.
@@ -22,12 +22,15 @@
 #include "tusb_cdc_acm.h"
 #include "wu_link.h"
 
-// ESP32-S3-DevKitC-1, SSD1306 128x64 I2C OLED
+// ESP32-S3 SuperMini, 0.42" SSD1306 72x40 I2C OLED
 #define CDC_PORT    TINYUSB_CDC_ACM_0
-#define PIN_BUTTON  0       // BOOT
+#define PIN_BUTTON  10      // to GND
 #define PIN_SDA     8
 #define PIN_SCL     9
 #define OLED_ADDR   0x3C
+#define OLED_W      72
+#define OLED_H      40
+#define OLED_X_GAP  28      // the panel shows columns 28..99 of the SSD1306's 128
 
 #define MAX_CLIENTS 16
 #define ONLINE_MS   3000    // a client is offline after this long without a beacon or status
@@ -76,7 +79,7 @@ static const uint8_t font5x7[][5] = {   // ' ' to 'Z', one byte per column, bit 
     {0x63,0x14,0x08,0x14,0x63}, {0x03,0x04,0x78,0x04,0x03}, {0x61,0x51,0x49,0x45,0x43},
 };
 
-static uint8_t fb[64 / 8][128];         // SSD1306 layout: 8 pages of 128 columns, bit 0 at the top
+static uint8_t fb[OLED_H / 8][OLED_W];  // SSD1306 layout: pages of 8 rows, bit 0 at the top
 
 static int find_client(const uint8_t mac[6])
 {
@@ -322,7 +325,7 @@ static esp_lcd_panel_handle_t oled_init(void)
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(bus, &io_cfg, &io));
 
     esp_lcd_panel_handle_t panel;
-    esp_lcd_panel_ssd1306_config_t ssd1306_cfg = { .height = 64 };
+    esp_lcd_panel_ssd1306_config_t ssd1306_cfg = { .height = OLED_H };
     const esp_lcd_panel_dev_config_t panel_cfg = {
         .bits_per_pixel = 1,
         .reset_gpio_num = -1,
@@ -331,6 +334,11 @@ static esp_lcd_panel_handle_t oled_init(void)
     ESP_ERROR_CHECK(esp_lcd_new_panel_ssd1306(io, &panel_cfg, &panel));
     ESP_ERROR_CHECK(esp_lcd_panel_reset(panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(panel));
+    // What this panel needs beyond the driver's init: alternate COM pins, internal current reference.
+    ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(io, 0xDA, (uint8_t[]) { 0x12 }, 1));
+    ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(io, 0xAD, (uint8_t[]) { 0x30 }, 1));
+    ESP_ERROR_CHECK(esp_lcd_panel_set_gap(panel, OLED_X_GAP, 0));
+    ESP_ERROR_CHECK(esp_lcd_panel_mirror(panel, true, true));
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel, true));
     return panel;
 }
@@ -347,8 +355,8 @@ static void draw_text(int x, int y, int scale, const char *s)
                 if (!(font5x7[*s - ' '][col] & (1 << row))) {
                     continue;
                 }
-                for (int px = x + col * scale; px < x + (col + 1) * scale && px < 128; px++) {
-                    for (int py = y + row * scale; py < y + (row + 1) * scale && py < 64; py++) {
+                for (int px = x + col * scale; px < x + (col + 1) * scale && px < OLED_W; px++) {
+                    for (int py = y + row * scale; py < y + (row + 1) * scale && py < OLED_H; py++) {
                         fb[py / 8][px] |= 1 << (py % 8);
                     }
                 }
@@ -357,17 +365,15 @@ static void draw_text(int x, int y, int scale, const char *s)
     }
 }
 
-// Top: online state. Middle: client number. Bottom: its line coding.
+// Client number ("-": no clients yet), with OFF below it while that client is offline.
 static void ui_task(void *arg)
 {
-    static const char parity[] = "NOEMS";
-    static const char *const stop[] = { "1", "1.5", "2" };
     const gpio_config_t button = {
         .pin_bit_mask = 1ULL << PIN_BUTTON, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE,
     };
     ESP_ERROR_CHECK(gpio_config(&button));
     esp_lcd_panel_handle_t panel = oled_init();
-    char shown[64] = "", text[64];
+    char shown[16] = "", text[16];
     int last_level = 1;
 
     while (true) {
@@ -387,27 +393,18 @@ static void ui_task(void *arg)
             save_clients();
         }
 
-        bool online = sel >= 0 && is_online(&c);
-        char top[24], num[12], bottom[24];
-        snprintf(top, sizeof(top), "CLIENT %s", sel < 0 ? "" : online ? " ONLINE" : "OFFLINE");
-        snprintf(num, sizeof(num), "%d", sel + 1);
-        if (sel < 0) {
-            snprintf(bottom, sizeof(bottom), "NO CLIENTS");
-            snprintf(num, sizeof(num), "-");
-        } else if (c.status.coding.baud == 0) {
-            snprintf(bottom, sizeof(bottom), "?");
-        } else {
-            snprintf(bottom, sizeof(bottom), "%lu %u%c%s", (unsigned long)c.status.coding.baud,
-                     c.status.coding.data_bits, parity[c.status.coding.parity % 5], stop[c.status.coding.stop_bits % 3]);
+        const char *state = sel >= 0 && !is_online(&c) ? "OFF" : "";
+        char num[12] = "-";
+        if (sel >= 0) {
+            snprintf(num, sizeof(num), "%d", sel + 1);
         }
-        snprintf(text, sizeof(text), "%s|%s|%s", top, num, bottom);
+        snprintf(text, sizeof(text), "%s|%s", num, state);
         if (strcmp(text, shown) != 0) {
             strcpy(shown, text);
             memset(fb, 0, sizeof(fb));
-            draw_text(0, 0, 1, top);
-            draw_text((128 - ((int)strlen(num) * 30 - 5)) / 2, 14, 5, num);
-            draw_text(0, 56, 1, bottom);
-            esp_lcd_panel_draw_bitmap(panel, 0, 0, 128, 64, fb);
+            draw_text((OLED_W - ((int)strlen(num) * 24 - 4)) / 2, 0, 4, num);
+            draw_text((OLED_W - 17) / 2, 32, 1, state);
+            esp_lcd_panel_draw_bitmap(panel, 0, 0, OLED_W, OLED_H, fb);
         }
         vTaskDelay(pdMS_TO_TICKS(50));
     }
