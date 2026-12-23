@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wireless UART WiFi</title>
+<style>
+body{font-family:sans-serif;max-width:400px;margin:0 auto;padding:8px}
+input,button{width:100%;box-sizing:border-box;padding:8px;margin:4px 0;font-size:1em}
+button{border:0;border-radius:4px;color:#fff;background:#1fa3ec}
+#list a{display:block;padding:6px 0}
+#list span{float:right;color:#888}
+</style></head><body>
+<h2>Internet WiFi</h2>
+<p id="st"></p>
+<div id="list">Scanning...</div>
+<button onclick="scan()">Rescan</button>
+<input id="s" maxlength="32" placeholder="SSID">
+<input id="p" maxlength="64" type="password" placeholder="Password">
+<button onclick="save()">Save</button>
+<script>
+function $(i){return document.getElementById(i)}
+function scan(){
+  $('list').textContent='Scanning...';
+  fetch('/scan').then(r=>r.json()).then(l=>{
+    $('list').textContent=l.length?'':'No networks found.';
+    l.sort((a,b)=>b.rssi-a.rssi).forEach(n=>{
+      var a=document.createElement('a'),r=document.createElement('span');
+      a.href='#';a.textContent=n.ssid+(n.open?'':' \u{1F512}');
+      r.textContent=n.rssi+' dBm';a.appendChild(r);
+      a.onclick=()=>{$('s').value=n.ssid;$('p').focus();return false};
+      $('list').appendChild(a);
+    });
+  }).catch(()=>{$('list').textContent='Scan failed.'});
+}
+function status(){
+  fetch('/status').then(r=>r.text()).then(t=>{$('st').textContent=t}).catch(()=>{});
+}
+function save(){
+  // SSID and password separated by a NUL byte: neither can contain one.
+  fetch('/save',{method:'POST',body:$('s').value+'\0'+$('p').value})
+    .then(r=>r.text()).then(t=>{$('st').textContent=t}).catch(()=>{});
+}
+scan();status();setInterval(status,2000);
+</script></body></html>

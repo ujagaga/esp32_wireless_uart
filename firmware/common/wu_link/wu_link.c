@@ -8,7 +8,9 @@
 #include "esp_wifi.h"
 #include "esp_now.h"
 #include "esp_event.h"
+#include "esp_netif.h"
 #include "nvs_flash.h"
+#include "nvs.h"
 #include "mbedtls/md.h"
 #include "wu_link.h"
 #include "wu_key.h"
@@ -149,7 +151,10 @@ void wu_link_init(uint8_t role, wu_link_rx_cb_t cb)
     }
     ESP_ERROR_CHECK(ret);
 
+    ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+    // Before esp_wifi_start(): the netif starts on the STA start event. Needed for DHCP when joining a router.
+    esp_netif_create_default_wifi_sta();
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
@@ -188,6 +193,39 @@ void wu_link_send(const uint8_t mac[6], uint8_t type, const void *data, size_t l
         ESP_LOGW(TAG, "message type %u (%u bytes) to " MACSTR " lost", type, (unsigned)len, MAC2STR(mac));
     }
     xSemaphoreGive(send_lock);
+}
+
+bool wu_wifi_load(wu_wifi_t *wifi)
+{
+    nvs_handle_t nvs;
+    size_t len = sizeof(*wifi);
+    bool ok = nvs_open("wu", NVS_READONLY, &nvs) == ESP_OK;
+
+    if (ok) {
+        ok = nvs_get_blob(nvs, "wifi", wifi, &len) == ESP_OK && len == sizeof(*wifi);
+        nvs_close(nvs);
+    }
+    return ok;
+}
+
+void wu_wifi_save(const wu_wifi_t *wifi)
+{
+    wu_wifi_t old;
+    nvs_handle_t nvs;
+
+    if (wu_wifi_load(&old) && memcmp(&old, wifi, sizeof(old)) == 0) {
+        return;
+    }
+    bool ok = nvs_open("wu", NVS_READWRITE, &nvs) == ESP_OK;
+    if (ok) {
+        ok = nvs_set_blob(nvs, "wifi", wifi, sizeof(*wifi)) == ESP_OK && nvs_commit(nvs) == ESP_OK;
+        nvs_close(nvs);
+    }
+    if (ok) {
+        ESP_LOGI(TAG, "WiFi credentials saved, SSID \"%s\"", wifi->ssid);
+    } else {
+        ESP_LOGE(TAG, "saving WiFi credentials failed");
+    }
 }
 
 uint32_t wu_char_us(const wu_coding_t *coding)

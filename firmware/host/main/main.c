@@ -14,10 +14,12 @@
 #include "usb/vcp_cp210x.h"
 #include "usb/vcp_ftdi.h"
 #include "wu_link.h"
+#include "wifi_cfg.h"
 
 // Work for the main task besides WU_MSG_DATA and WU_MSG_CODING. Data: VID, PID.
 #define WORK_ADAPTER_NEW  0x80
 #define WORK_ADAPTER_GONE 0x81
+#define WORK_SEND_WIFI    0x82  // no data: send the saved WiFi credentials to the dongle
 
 #define PL2303_VID 0x067B
 #define PL2303_PID 0x2303
@@ -60,6 +62,7 @@ static void rx_cb(const uint8_t mac[6], uint8_t type, const uint8_t *data, size_
             ESP_LOGI(TAG, "dongle " MACSTR, MAC2STR(mac));
             memcpy(dongle_mac, mac, 6);
             dongle_known = true;
+            post_work(&w, WORK_SEND_WIFI, NULL, 0, 0);
         }
         // After a reboot of this host: take the line coding from the beacon.
         if (!have_coding && b->coding.baud != 0) {
@@ -72,6 +75,14 @@ static void rx_cb(const uint8_t mac[6], uint8_t type, const uint8_t *data, size_
         return;
     }
     post_work(&w, type, data, len, 0);
+}
+
+// Called from the wifi_cfg task.
+static void wifi_saved_cb(void)
+{
+    static work_t w;
+
+    post_work(&w, WORK_SEND_WIFI, NULL, 0, portMAX_DELAY);
 }
 
 // Called from the CDC-ACM driver task.
@@ -226,6 +237,7 @@ void app_main(void)
     ESP_ERROR_CHECK(cdc_acm_host_install(&cdc_cfg));
 
     wu_link_init(WU_ROLE_HOST, rx_cb);
+    wifi_cfg_init(wifi_saved_cb);
     xTaskCreate(from_rs485_task, "from_rs485", 3072, NULL, 5, NULL);
 
     while (true) {
@@ -258,6 +270,13 @@ void app_main(void)
                 apply_coding(adapter, &coding);
             }
             break;
+        case WORK_SEND_WIFI: {
+            wu_wifi_t wifi;
+            if (dongle_known && wu_wifi_load(&wifi)) {
+                wu_link_send(dongle_mac, WU_MSG_WIFI, &wifi, sizeof(wifi));
+            }
+            break;
+        }
         case WORK_ADAPTER_GONE:
             ESP_LOGI(TAG, "adapter disconnected");
             cdc_acm_host_close(adapter);

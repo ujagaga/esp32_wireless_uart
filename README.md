@@ -31,6 +31,16 @@ After changing the chip (`CONFIG_IDF_TARGET`) in a firmware's `sdkconfig.default
 - **Received gaps are approximate:** CH34x/CP210x pass bytes to USB in batches, so a frame from RS485 may arrive at the computer in two parts, or two quick frames as one. Fine for master/slave polling (one frame in flight).
 - If no adapter is connected, or no dongle is around, data is dropped (logged on UART0).
 
+## Internet WiFi setup
+
+The host can store an internet WiFi (for future firmware update checks) and passes it on to the dongle.
+
+- For 5 minutes after power-up the host runs an **open** WiFi `WU-host-XXXXXX` (end of its MAC). It stays on while a phone or computer is connected to it, and for 5 more minutes after each save (`WIFI_CFG_AP_MINUTES` in `firmware/host/main/wifi_cfg.h`).
+- Join it and open http://192.168.4.1: pick a scanned network (or type the SSID), enter the password, press Save.
+- The host saves the credentials in NVS and briefly connects to the network to test them. The page shows the result. ESP-NOW is fixed to channel 1, so the RS485 link is down during the test (up to 15 s) and briefly during a scan.
+- The credentials go to the dongle over the encrypted ESP-NOW link after each save and when the host first sees a dongle. The dongle keeps them in its own NVS.
+- The config WiFi is open: anyone nearby can change the saved network while it runs, and the password travels unencrypted from the phone to the host.
+
 ## Layout
 
 ```

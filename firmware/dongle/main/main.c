@@ -25,6 +25,7 @@ static const char *TAG = "wu_dongle";
 static StreamBufferHandle_t from_pc;    // bytes written by the computer
 static QueueHandle_t pc_coding;         // latest line coding set by the computer (length 1)
 static QueueHandle_t to_pc;             // frames from the host
+static QueueHandle_t wifi_in;           // WiFi credentials from the host (length 1)
 static uint8_t host_mac[6];
 static volatile bool host_known;
 static volatile TickType_t last_beacon; // last beacon from the host
@@ -65,7 +66,14 @@ static void rx_cb(const uint8_t mac[6], uint8_t type, const uint8_t *data, size_
         last_beacon = xTaskGetTickCount();
         return;
     }
-    if (type != WU_MSG_DATA || !host_known || memcmp(mac, host_mac, 6) != 0) {
+    if (!host_known || memcmp(mac, host_mac, 6) != 0) {
+        return;
+    }
+    if (type == WU_MSG_WIFI && len == sizeof(wu_wifi_t)) {
+        xQueueOverwrite(wifi_in, data);
+        return;
+    }
+    if (type != WU_MSG_DATA) {
         return;
     }
     last_data = xTaskGetTickCount();
@@ -133,6 +141,19 @@ static void from_pc_task(void *arg)
     }
 }
 
+// Stores WiFi credentials from the host, out of the Wi-Fi task.
+static void wifi_save_task(void *arg)
+{
+    wu_wifi_t wifi;
+
+    while (true) {
+        xQueueReceive(wifi_in, &wifi, portMAX_DELAY);
+        wifi.ssid[sizeof(wifi.ssid) - 1] = 0;
+        wifi.pass[sizeof(wifi.pass) - 1] = 0;
+        wu_wifi_save(&wifi);
+    }
+}
+
 // Off: no host. Connected: short flash every 2 s. Transfer: fast blink.
 static void led_task(void *arg)
 {
@@ -155,6 +176,7 @@ void app_main(void)
     from_pc = xStreamBufferCreate(4096, 1);
     pc_coding = xQueueCreate(1, sizeof(wu_coding_t));
     to_pc = xQueueCreate(4, sizeof(frame_t));
+    wifi_in = xQueueCreate(1, sizeof(wu_wifi_t));
 
     const tinyusb_config_t tusb_cfg = { 0 };
     ESP_ERROR_CHECK(tinyusb_driver_install(&tusb_cfg));
@@ -169,5 +191,6 @@ void app_main(void)
     wu_link_init(WU_ROLE_DONGLE, rx_cb);
     xTaskCreate(to_pc_task, "to_pc", 3072, NULL, 5, NULL);
     xTaskCreate(from_pc_task, "from_pc", 3072, NULL, 5, NULL);
+    xTaskCreate(wifi_save_task, "wifi_save", 3072, NULL, 2, NULL);
     xTaskCreate(led_task, "led", 2048, NULL, 2, NULL);
 }
