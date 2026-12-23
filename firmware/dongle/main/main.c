@@ -12,6 +12,8 @@
 #include "tinyusb.h"
 #include "tusb_cdc_acm.h"
 #include "wu_link.h"
+#include "wu_ota.h"
+#include "config.h"
 
 #define CDC_PORT TINYUSB_CDC_ACM_0
 #define PIN_LED  17     // nanoUART-W1 board, active high
@@ -154,6 +156,12 @@ static void wifi_save_task(void *arg)
     }
 }
 
+static void ota_task(void *arg)
+{
+    wu_ota_run("dongle", "wu_dongle.bin", FW_VERSION);
+    vTaskDelete(NULL);
+}
+
 // Off: no host. Connected: short flash every 2 s. Transfer: fast blink.
 static void led_task(void *arg)
 {
@@ -193,4 +201,5 @@ void app_main(void)
     xTaskCreate(from_pc_task, "from_pc", 3072, NULL, 5, NULL);
     xTaskCreate(wifi_save_task, "wifi_save", 3072, NULL, 2, NULL);
     xTaskCreate(led_task, "led", 2048, NULL, 2, NULL);
+    xTaskCreate(ota_task, "ota", 8192, NULL, 3, NULL);
 }

@@ -1,35 +1,30 @@
-// Open config AP and web page to set the internet WiFi.
+// Open config AP and web page to set the internet WiFi, and the firmware update check at startup.
 //
 // The AP shares the radio with ESP-NOW, on WU_WIFI_CHANNEL. Joining a router moves the radio to the router's
-// channel, so new credentials are tried with a brief connection, and the AP is then restarted on
-// WU_WIFI_CHANNEL, which brings ESP-NOW back. The RS485 link is down for those few seconds.
+// channel, so new credentials are tried with a brief connection, and wu_wifi_disconnect() then brings the AP
+// and ESP-NOW back to WU_WIFI_CHANNEL. The RS485 link is down meanwhile.
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/event_groups.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_wifi.h"
 #include "esp_netif.h"
-#include "esp_event.h"
 #include "esp_http_server.h"
 #include "cJSON.h"
 #include "wu_link.h"
+#include "wu_ota.h"
 #include "wifi_cfg.h"
+#include "config.h"
 
 #define CONNECT_TIMEOUT_MS 15000
 #define MAX_SCAN           20
 
-#define GOT_IP       BIT0
-#define DISCONNECTED BIT1
-
 static const char *TAG = "wifi_cfg";
 static void (*on_saved)(void);
 static TaskHandle_t cfg_task_hdl;
-static EventGroupHandle_t sta_events;
-static wifi_config_t ap_cfg;
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 static wu_wifi_t pending;       // guarded by lock: set by the save handler, tried by cfg_task
 static char status[128];        // guarded by lock: shown on the page
@@ -126,47 +121,30 @@ static esp_err_t save_post(httpd_req_t *req)
     return httpd_resp_sendstr(req, "Saved. Trying to connect: this page may lose the connection for a few seconds.");
 }
 
-static void sta_event(void *arg, esp_event_base_t base, int32_t id, void *data)
-{
-    xEventGroupSetBits(sta_events, base == IP_EVENT ? GOT_IP : DISCONNECTED);
-}
-
 // Brief connection to the router, then back to WU_WIFI_CHANNEL.
 static void try_connect(const wu_wifi_t *w)
 {
-    wifi_config_t cfg = { 0 };
     esp_netif_ip_info_t ip;
 
-    memcpy(cfg.sta.ssid, w->ssid, strlen(w->ssid));
-    memcpy(cfg.sta.password, w->pass, strlen(w->pass));
     set_status("Connecting to %s...", w->ssid);
-    xEventGroupClearBits(sta_events, GOT_IP | DISCONNECTED);
-    EventBits_t bits = 0;
-    if (esp_wifi_set_config(WIFI_IF_STA, &cfg) == ESP_OK && esp_wifi_connect() == ESP_OK) {
-        bits = xEventGroupWaitBits(sta_events, GOT_IP | DISCONNECTED, pdFALSE, pdFALSE, pdMS_TO_TICKS(CONNECT_TIMEOUT_MS));
-    }
-    if (bits & GOT_IP) {
+    if (wu_wifi_connect(w, CONNECT_TIMEOUT_MS)) {
         esp_netif_get_ip_info(esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"), &ip);
         set_status("Saved. Connected to %s, got IP " IPSTR ".", w->ssid, IP2STR(&ip.ip));
-        xEventGroupClearBits(sta_events, DISCONNECTED);
-        esp_wifi_disconnect();
-        xEventGroupWaitBits(sta_events, DISCONNECTED, pdFALSE, pdFALSE, pdMS_TO_TICKS(1000));
     } else {
         set_status("Saved, but connecting to %s failed. Check the SSID and password.", w->ssid);
-        esp_wifi_disconnect();
     }
-    // The AP followed the router's channel. esp_wifi_set_channel() must not be used while it has
-    // stations, so restart the AP on WU_WIFI_CHANNEL: the radio, and ESP-NOW, go back there.
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
+    wu_wifi_disconnect();
 }
 
-// Tries saved credentials, and turns the AP off when its time is up and nobody is connected to it.
+// Checks for a firmware update, tries saved credentials, and turns the AP off when its time is up, the update
+// check is over and nobody is connected to it.
 static void cfg_task(void *arg)
 {
     TickType_t since = xTaskGetTickCount();
     wifi_sta_list_t stations;
     wu_wifi_t w;
 
+    wu_ota_run("host", "wu_host.bin", FW_VERSION);
     while (true) {
         if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000))) {
             taskENTER_CRITICAL(&lock);
@@ -176,7 +154,7 @@ static void cfg_task(void *arg)
             try_connect(&w);
             on_saved();
             since = xTaskGetTickCount();    // the phone may need a moment to rejoin the AP
-        } else if (xTaskGetTickCount() - since > pdMS_TO_TICKS(WIFI_CFG_AP_MINUTES * 60 * 1000) &&
+        } else if (xTaskGetTickCount() - since > pdMS_TO_TICKS(WIFI_CFG_AP_S * 1000) &&
                    esp_wifi_ap_get_sta_list(&stations) == ESP_OK && stations.num == 0) {
             break;
         }
@@ -192,17 +170,14 @@ void wifi_cfg_init(void (*saved_cb)(void))
 {
     uint8_t mac[6];
     wu_wifi_t w;
+    wifi_config_t ap_cfg = { 0 };
 
     on_saved = saved_cb;
-    sta_events = xEventGroupCreate();
     if (wu_wifi_load(&w)) {
         set_status("Saved network: %s", w.ssid);
     } else {
         set_status("No network saved.");
     }
-
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, sta_event, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, sta_event, NULL));
 
     esp_netif_create_default_wifi_ap();
     ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP));
@@ -213,7 +188,7 @@ void wifi_cfg_init(void (*saved_cb)(void))
     ap_cfg.ap.max_connection = 4;
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
-    ESP_LOGI(TAG, "config AP \"%s\" for %d minutes, page http://192.168.4.1", ap_cfg.ap.ssid, WIFI_CFG_AP_MINUTES);
+    ESP_LOGI(TAG, "config AP \"%s\", page http://192.168.4.1", ap_cfg.ap.ssid);
 
     httpd_handle_t server;
     httpd_config_t http_cfg = HTTPD_DEFAULT_CONFIG();
@@ -228,5 +203,5 @@ void wifi_cfg_init(void (*saved_cb)(void))
         ESP_ERROR_CHECK(httpd_register_uri_handler(server, &uris[i]));
     }
 
-    xTaskCreate(cfg_task, "wifi_cfg", 4096, NULL, 4, &cfg_task_hdl);
+    xTaskCreate(cfg_task, "wifi_cfg", 8192, NULL, 4, &cfg_task_hdl);
 }

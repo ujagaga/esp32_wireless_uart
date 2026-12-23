@@ -2,7 +2,10 @@
 #
 # Shared by tools/build_host.sh and tools/build_dongle.sh.
 #
-#   tools/fw_build.sh <firmware dir> [upload]
+#   tools/fw_build.sh <firmware dir> [upload|release]
+#
+# release: also copies the binary to firmware/<dir>/bin/ for OTA. Raise FW_VERSION in main/config.h first,
+# then commit and push both: devices fetch them from GitHub (main) at startup.
 #
 # On first run it generates firmware/common/wu_link/wu_key.h, the shared ESP-NOW key.
 # Host and dongle must be built with the same key, so build them all from this checkout.
@@ -13,10 +16,10 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROJECT="${1:?usage: fw_build.sh <firmware dir> [upload]}"
+PROJECT="${1:?usage: fw_build.sh <firmware dir> [upload|release]}"
 ACTION="${2:-}"
 case "$ACTION" in
-  ""|upload) ;;
+  ""|upload|release) ;;
   *) echo "Unknown argument: $ACTION" >&2; exit 2 ;;
 esac
 PORT="${PORT:-/dev/ttyACM0}"
@@ -52,4 +55,10 @@ if [ "$ACTION" = "upload" ]; then
   # (hold BOOT, press RST). An auto-reset would kick the ESP32-S2 ROM out of it.
   (cd build && python -m esptool -p "$PORT" -b 460800 --before no_reset --after no_reset write_flash @flash_args)
   echo "Flashed. Press RST to start the firmware."
+fi
+
+if [ "$ACTION" = "release" ]; then
+  mkdir -p bin
+  cp "build/wu_$PROJECT.bin" bin/
+  echo "Copied to firmware/$PROJECT/bin/wu_$PROJECT.bin (version $(sed -n 's/^#define FW_VERSION //p' main/config.h)). Commit and push it with main/config.h."
 fi

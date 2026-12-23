@@ -15,6 +15,7 @@ ESP-IDF v5.5 (`esp_tinyusb`, `usb_host_ch34x_vcp`, `usb_host_cp210x_vcp` from th
 ```sh
 tools/build_host.sh [upload]
 tools/build_dongle.sh [upload]
+tools/build_host.sh release   # also copies the binary to firmware/host/bin/ for OTA
 PORT=/dev/ttyACM1 tools/build_host.sh upload   # other port (default /dev/ttyACM0)
 ```
 
@@ -33,19 +34,35 @@ After changing the chip (`CONFIG_IDF_TARGET`) in a firmware's `sdkconfig.default
 
 ## Internet WiFi setup
 
-The host can store an internet WiFi (for future firmware update checks) and passes it on to the dongle.
+The host stores an internet WiFi, used for firmware updates, and passes it on to the dongle.
 
-- For 5 minutes after power-up the host runs an **open** WiFi `WU-host-XXXXXX` (end of its MAC). It stays on while a phone or computer is connected to it, and for 5 more minutes after each save (`WIFI_CFG_AP_MINUTES` in `firmware/host/main/wifi_cfg.h`).
+- After power-up the host runs an **open** WiFi `WU-host-XXXXXX` (end of its MAC) for at least 120 s (`WIFI_CFG_AP_S` in `firmware/host/main/wifi_cfg.h`). It stays on until the update check is over, while a phone or computer is connected to it, and for 120 s after each save.
 - Join it and open http://192.168.4.1: pick a scanned network (or type the SSID), enter the password, press Save.
 - The host saves the credentials in NVS and briefly connects to the network to test them. The page shows the result. ESP-NOW is fixed to channel 1, so the RS485 link is down during the test (up to 15 s) and briefly during a scan.
 - The credentials go to the dongle over the encrypted ESP-NOW link after each save and when the host first sees a dongle. The dongle keeps them in its own NVS.
 - The config WiFi is open: anyone nearby can change the saved network while it runs, and the password travels unencrypted from the phone to the host.
+
+## Firmware updates (OTA)
+
+At startup, host and dongle each join the stored internet WiFi and read `FW_VERSION` from their `main/config.h` on GitHub (branch `main`). If it is higher than their own, they download `firmware/<host|dongle>/bin/wu_<host|dongle>.bin` from the repo, flash it and restart. If the WiFi, GitHub or a newer version is not there within 120 s, they give up and work as usual. A download that has started is let finish. **The RS485 link is down during the check** (up to 120 s after power-up when the WiFi is out of range), apart from short gaps between retries.
+
+To release a new version of a firmware:
+
+1. Raise `FW_VERSION` (an integer) in `firmware/<host|dongle>/main/config.h`.
+2. `tools/build_host.sh release` (or `build_dongle.sh`): builds and copies the binary to `firmware/<host|dongle>/bin/`.
+3. Commit and push `config.h` and the binary together.
+
+A downloaded binary is flashed only if its own version (taken from `config.h` at build time) is higher, so a binary that was not rebuilt after raising the version is not flashed over and over.
+
+- The ESP-NOW key (`wu_key.h`) is built into the binary, so binaries pushed to a public repo publish it: anyone can then pair with the devices and read the link. Build releases from the checkout that holds the devices' key, or the updated devices will not pair with the others.
+- The partition table has two OTA slots (`CONFIG_PARTITION_TABLE_TWO_OTA_LARGE`). Devices flashed before OTA need one more USB flash, and an existing `sdkconfig` must be deleted so the new table is picked up.
 
 ## Layout
 
 ```
 firmware/host            host: USB host for the RS485 adapter (ESP32-S2 nanoUART-W1)
 firmware/dongle          dongle: USB serial port on the computer (ESP32-S2 nanoUART-W1)
-firmware/common/wu_link  ESP-NOW link shared by both
+firmware/common/wu_link  ESP-NOW link and internet WiFi, shared by both
+firmware/common/wu_ota   firmware update from GitHub at startup
 tools/build_*.sh         build / flash each firmware (via tools/fw_build.sh)
 ```

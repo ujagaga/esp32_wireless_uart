@@ -3,6 +3,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include "freertos/event_groups.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_wifi.h"
@@ -18,6 +19,9 @@
 #define MAGIC    0x57   // 'W'
 #define HMAC_LEN 8
 #define SEND_TIMEOUT_MS 100
+
+#define GOT_IP       BIT0
+#define DISCONNECTED BIT1
 
 // Only the header and the used part of data go on air.
 typedef struct __attribute__((packed)) {
@@ -51,6 +55,7 @@ static portMUX_TYPE coding_lock = portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t send_lock;     // one frame in flight at a time
 static SemaphoreHandle_t send_done;
 static volatile bool send_ok;
+static EventGroupHandle_t sta_events;   // GOT_IP, DISCONNECTED
 
 // HMAC-SHA256(key, sender MAC || beacon without hmac), truncated.
 static void beacon_hmac(const uint8_t mac[6], const wu_beacon_t *b, uint8_t out[HMAC_LEN])
@@ -117,6 +122,11 @@ static bool send_wait(const uint8_t mac[6], const void *msg, size_t len)
     return esp_now_send(mac, msg, len) == ESP_OK && xSemaphoreTake(send_done, pdMS_TO_TICKS(SEND_TIMEOUT_MS)) && send_ok;
 }
 
+static void sta_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    xEventGroupSetBits(sta_events, base == IP_EVENT ? GOT_IP : DISCONNECTED);
+}
+
 static void beacon_task(void *arg)
 {
     uint8_t mac[6];
@@ -143,6 +153,7 @@ void wu_link_init(uint8_t role, wu_link_rx_cb_t cb)
     rx_cb = cb;
     send_lock = xSemaphoreCreateMutex();
     send_done = xSemaphoreCreateBinary();
+    sta_events = xEventGroupCreate();
 
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -155,6 +166,8 @@ void wu_link_init(uint8_t role, wu_link_rx_cb_t cb)
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     // Before esp_wifi_start(): the netif starts on the STA start event. Needed for DHCP when joining a router.
     esp_netif_create_default_wifi_sta();
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, sta_event, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, sta_event, NULL));
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
@@ -226,6 +239,42 @@ void wu_wifi_save(const wu_wifi_t *wifi)
     } else {
         ESP_LOGE(TAG, "saving WiFi credentials failed");
     }
+}
+
+bool wu_wifi_connect(const wu_wifi_t *wifi, uint32_t timeout_ms)
+{
+    wifi_config_t cfg = { 0 };
+
+    memcpy(cfg.sta.ssid, wifi->ssid, strlen(wifi->ssid));
+    memcpy(cfg.sta.password, wifi->pass, strlen(wifi->pass));
+    xEventGroupClearBits(sta_events, GOT_IP | DISCONNECTED);
+    if (esp_wifi_set_config(WIFI_IF_STA, &cfg) != ESP_OK || esp_wifi_connect() != ESP_OK) {
+        return false;
+    }
+    return xEventGroupWaitBits(sta_events, GOT_IP | DISCONNECTED, pdFALSE, pdFALSE, pdMS_TO_TICKS(timeout_ms)) & GOT_IP;
+}
+
+void wu_wifi_disconnect(void)
+{
+    wifi_mode_t mode;
+    wifi_config_t ap;
+    uint8_t channel;
+    wifi_second_chan_t second;
+
+    xEventGroupClearBits(sta_events, DISCONNECTED);
+    if (esp_wifi_disconnect() == ESP_OK) {
+        xEventGroupWaitBits(sta_events, DISCONNECTED, pdFALSE, pdFALSE, pdMS_TO_TICKS(1000));
+    }
+    // An AP follows the router's channel. esp_wifi_set_channel() must not be used while the AP has stations,
+    // so restart the AP on WU_WIFI_CHANNEL instead: the radio goes with it.
+    if (esp_wifi_get_mode(&mode) == ESP_OK && mode == WIFI_MODE_APSTA && esp_wifi_get_config(WIFI_IF_AP, &ap) == ESP_OK) {
+        ap.ap.channel = WU_WIFI_CHANNEL;
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
+    } else {
+        ESP_ERROR_CHECK(esp_wifi_set_channel(WU_WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE));
+    }
+    esp_wifi_get_channel(&channel, &second);
+    ESP_LOGI(TAG, "left the internet WiFi, back on channel %u", channel);
 }
 
 uint32_t wu_char_us(const wu_coding_t *coding)

@@ -60,6 +60,13 @@ void wu_link_send(const uint8_t mac[6], uint8_t type, const void *data, size_t l
 bool wu_wifi_load(wu_wifi_t *wifi);
 void wu_wifi_save(const wu_wifi_t *wifi);   // writes only when they changed
 
+// Joins the internet WiFi. Returns true when it got an IP address within timeout_ms. The radio moves to the
+// router's channel, so ESP-NOW is down until wu_wifi_disconnect().
+bool wu_wifi_connect(const wu_wifi_t *wifi, uint32_t timeout_ms);
+
+// Leaves the internet WiFi and brings the radio (and an AP, if running) back to WU_WIFI_CHANNEL.
+void wu_wifi_disconnect(void);
+
 // Time of one character on the line, in microseconds.
 uint32_t wu_char_us(const wu_coding_t *coding);
 
