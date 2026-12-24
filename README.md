@@ -5,15 +5,15 @@ Wireless RS-232 ports for old CNC machines. An ESP32-S3 **host** plugged into th
 ## Hardware
 
 - **Host:** ESP32-S3 SuperMini. Its USB port goes to the computer; logs come out of the TX pin (UART0, GPIO43, 3.3 V). 0.42" SSD1306 72x40 I2C OLED (address 0x3C): SDA GPIO8, SCL GPIO9. Button from GPIO10 to GND: next client.
-- **Client:** ESP32-C3 SuperMini + MAX3232 (or similar: 2 drivers, 2 receivers). UART1: TX GPIO4, RX GPIO5, RTS GPIO6 (out), CTS GPIO7 (in). Not GPIO20/21: the ROM prints boot messages on GPIO21. Logs on its USB port.
+- **Client:** ESP32-C3 SuperMini + MAX3232 (or similar: 2 drivers, 2 receivers). UART1: TX GPIO4, RX GPIO3, RTS GPIO1 (out), CTS GPIO0 (in). Not GPIO20/21: the ROM prints boot messages on GPIO21. Not GPIO2: strapping pin, must be high at reset. Logs on its USB port.
 - **Cable** (client as the "PC" side of the CNC 432 full-handshake cable): DTR/DSR/DCD are not driven, so loop them at the machine end as the CNC 432 sheet shows.
 
   | MAX3232 (client)   | CNC 25-pin       |
   |--------------------|------------------|
   | TXD (from GPIO4)   | 3 (RxD)          |
-  | RXD (to GPIO5)     | 2 (TxD)          |
-  | RTS (from GPIO6)   | 5 (CTS)          |
-  | CTS (to GPIO7)     | 4 (RTS)          |
+  | RXD (to GPIO3)     | 2 (TxD)          |
+  | RTS (from GPIO1)   | 5 (CTS)          |
+  | CTS (to GPIO0)     | 4 (RTS)          |
   | GND                | 7                |
   |                    | 6 – 8 – 20 looped |
 
