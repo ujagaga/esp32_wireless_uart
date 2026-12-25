@@ -16,8 +16,8 @@
 // ESP32-C3 SuperMini. Not GPIO20/21: the ROM prints boot messages on GPIO21. Not GPIO2: strapping pin.
 #define UART_PORT  UART_NUM_1
 #define PIN_TX     4
-#define PIN_RX     3
-#define PIN_RTS    1
+#define PIN_RX     1
+#define PIN_RTS    3
 #define PIN_CTS    0
 #define SEND_TRIES 20
 
