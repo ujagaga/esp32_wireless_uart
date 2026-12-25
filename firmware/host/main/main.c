@@ -35,6 +35,7 @@ static QueueHandle_t work_queue;        // in order: data and line coding from t
 static StreamBufferHandle_t from_rs485;
 static uint8_t dongle_mac[6];
 static volatile bool dongle_known;
+static TickType_t last_beacon;          // last beacon from the dongle, only the Wi-Fi task uses it
 static volatile bool have_coding;       // false until the dongle sends its line coding
 static volatile uint32_t gap_ticks;     // frame end silence for the current line coding
 static bool adapter_pl2303;             // the driver has no line coding for it: apply_coding() sends it
@@ -58,12 +59,18 @@ static void rx_cb(const uint8_t mac[6], uint8_t type, const uint8_t *data, size_
         if (len != sizeof(*b) || b->role != WU_ROLE_DONGLE) {
             return;
         }
+        TickType_t now = xTaskGetTickCount();
         if (!dongle_known || memcmp(mac, dongle_mac, 6) != 0) {
             ESP_LOGI(TAG, "dongle " MACSTR, MAC2STR(mac));
             memcpy(dongle_mac, mac, 6);
             dongle_known = true;
             post_work(&w, WORK_SEND_WIFI, NULL, 0, 0);
+        } else if (now - last_beacon > pdMS_TO_TICKS(3000)) {
+            // Back after a gap: it may have missed a WiFi change or lost its NVS.
+            ESP_LOGI(TAG, "dongle back");
+            post_work(&w, WORK_SEND_WIFI, NULL, 0, 0);
         }
+        last_beacon = now;
         // After a reboot of this host: take the line coding from the beacon.
         if (!have_coding && b->coding.baud != 0) {
             post_work(&w, WU_MSG_CODING, &b->coding, sizeof(b->coding), 0);
